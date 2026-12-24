@@ -1,0 +1,23 @@
+[
+  {
+    "Author": "Pulse XIV",
+    "Name": "Pulse XIV",
+    "InternalName": "PulseXIV",
+    "AssemblyVersion": "0.1.0.0",
+    "Description": "Temps d'affichage, mises à jour et groupes de plugins. Ouvrir avec /pulsexiv.",
+    "Punchline": "Surveille tes plugins et gère tes collections.",
+    "ApplicableVersion": "any",
+    "DalamudApiLevel": 15,
+    "LoadPriority": 0,
+    "RepoUrl": "https://github.com/eiko9/PulseXIV",
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/eiko9/PulseXIV/main/dist/PulseXIV-0.1.0.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/eiko9/PulseXIV/main/dist/PulseXIV-0.1.0.zip",
+    "DownloadLinkTesting": "https://raw.githubusercontent.com/eiko9/PulseXIV/main/dist/PulseXIV-0.1.0.zip",
+    "LastUpdate": 1798105147,
+    "DownloadCount": 0,
+    "Tags": [
+      "performance",
+      "plugins"
+    ]
+  }
+]
