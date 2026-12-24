@@ -3,7 +3,7 @@ using Dalamud.Plugin;
 
 namespace PulseXIV;
 
-internal record Row(string Name, string Id, bool Active, double Mean, double Peak, bool Allowed=false);
+internal record Row(string Name, string Id, bool Active, double Mean, double Peak, bool Allowed=false, Guid Key=default);
 
 internal static class Metrics
 {
@@ -38,8 +38,6 @@ internal static class Metrics
     public static List<Row> Plugins(IDalamudPluginInterface pi,bool track,out string warning)
     {
         warning="";
-        object? manager=null;
-        try { manager=Manager(); } catch { warning="Commandes indisponibles. Utilise /xlplugins."; }
         var result=new List<Row>();
         foreach(var p in pi.InstalledPlugins)
         {
@@ -55,29 +53,88 @@ internal static class Metrics
                     peak=Convert.ToDouble(Read(stats,"MaxDrawTime"))/10000;
                 }
             } catch { warning="Certaines mesures sont indisponibles."; }
-            try { allowed=manager!=null && Safe(p) && (bool)Call(manager,"IsInDefaultProfile",Key(p)); }
-            catch { warning="Accès aux profils limité. Utilise /xlplugins."; }
-            result.Add(new(p.Name,p.InternalName,p.IsLoaded,mean,peak,allowed));
+            Guid key=default;
+            try { key=Key(p); allowed=key!=Guid.Empty && Safe(p); }
+            catch { warning="Identifiant indisponible pour certains plugins."; }
+            result.Add(new(p.Name,p.InternalName,p.IsLoaded,mean,peak,allowed,key));
         }
         return result;
     }
 
-    // Only change existing default-profile entries. Never move a plugin between profiles.
-    public static async Task Apply(IDalamudPluginInterface pi,string[] ids,bool target)
+    static object[] Copy(object owner,string list)
+    {
+        using var scope=(IDisposable)Call(owner,"GetSyncScope");
+        return ((System.Collections.IEnumerable)Read(owner,list)!).Cast<object>().ToArray();
+    }
+    static Collection Snapshot(object p)
+    {
+        var entries=Copy(p,"Plugins").Select(e=>new Entry((Guid)Read(e,"WorkingPluginId")!,
+            (string?)Read(e,"InternalName")??"?",(bool)Read(e,"IsEnabled")!)).ToArray();
+        return new((Guid)Read(p,"Guid")!, (string)Read(p,"Name")!, (bool)Read(p,"IsDefaultProfile")!,
+                   (bool)Read(p,"IsEnabled")!,entries);
+    }
+    public static Collection[] Collections()=>Copy(Manager(),"Profiles").Select(Snapshot)
+        .OrderByDescending(x=>x.Default).ThenBy(x=>x.Name).ToArray();
+
+    public static async Task<Guid> Change(IDalamudPluginInterface pi, Edit edit)
     {
         var mgr=Manager();
         if((bool)Read(mgr,"IsBusy")!) throw new InvalidOperationException("Dalamud est occupé.");
-        var profile=Read(mgr,"DefaultProfile")!;
-        var plugins=pi.InstalledPlugins.ToArray();
-        var changes=ids.Select(id=>{
-            var p=plugins.Single(x=>x.InternalName==id);
-            var key=Key(p);
-            if(!Safe(p) || key==Guid.Empty || !(bool)Call(mgr,"IsInDefaultProfile",key))
-                throw new InvalidOperationException("Gère "+p.Name+" via /xlplugins.");
-            return (key,id);
-        }).ToArray();
-        foreach(var item in changes)
-            await ((Task)Call(profile,"AddOrUpdateAsync",item.key,item.id,target,false)).ConfigureAwait(false);
-        await ((Task)Call(mgr,"ApplyAllWantStatesAsync","Pulse XIV")).ConfigureAwait(false);
+        var objects=Copy(mgr,"Profiles");
+        var snapshots=objects.Select(Snapshot).ToArray();
+        var name=edit.Name.Trim();
+        if(edit.Kind is Op.Create or Op.Rename)
+        {
+            if(name.Length is 0 or >64 || name.Contains("##") || name.Any(char.IsControl) ||
+               snapshots.Any(c=>string.Equals(c.Name,name,StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("Nom vide, invalide ou déjà utilisé.");
+            if(edit.Kind==Op.Create)
+            {
+                var added=Call(mgr,"AddNewProfile");
+                added.GetType().GetProperty("Name",Flags)!.SetValue(added,name);
+                return (Guid)Read(added,"Guid")!;
+            }
+        }
+        var previous=edit.Before!;
+        int index=Enumerable.Range(0,objects.Length).Single(i=>snapshots[i].Id==previous.Id);
+        var p=objects[index];
+        var current=snapshots[index];
+        if(current.Name!=previous.Name || current.Default!=previous.Default || current.On!=previous.On ||
+           !current.Entries.SequenceEqual(previous.Entries))
+            throw new InvalidOperationException("Collection modifiée dans Dalamud. Vérifie la liste puis réessaie.");
+        if(current.Default && edit.Kind!=Op.Toggle)
+            throw new InvalidOperationException("Profil par défaut protégé.");
+        if(edit.Kind==Op.Rename)
+            p.GetType().GetProperty("Name",Flags)!.SetValue(p,name);
+        else if(edit.Kind==Op.Switch)
+        {
+            if(current.Entries.Any(e=>e.Name=="PulseXIV"))
+                throw new InvalidOperationException("Gère la collection contenant Pulse XIV dans /xlplugins.");
+            await ((Task)Call(p,"SetStateAsync",!current.On,true)).ConfigureAwait(false);
+        }
+        else
+        {
+            var key=edit.Key;
+            var plugin=pi.InstalledPlugins.Single(x=>x.InternalName==edit.Name && Key(x)==key);
+            if(!Safe(plugin)||key==Guid.Empty)throw new InvalidOperationException("Plugin protégé.");
+            var entry=current.Find(key);
+            Task task=edit.Kind switch
+            {
+                Op.Add when entry==null => (Task)Call(p,"AddOrUpdateAsync",key,plugin.InternalName,true,true),
+                Op.Remove when entry!=null => (Task)Call(p,"RemoveAsync",key,true,true),
+                Op.Toggle when entry!=null => (Task)Call(p,"AddOrUpdateAsync",key,plugin.InternalName,!entry.On,true),
+                _=>throw new InvalidOperationException("Opération incompatible avec cette collection.")
+            };
+            await task.ConfigureAwait(false);
+        }
+        return current.Id;
     }
 }
+internal record Entry(Guid Key,string Name,bool On);
+internal record Collection(Guid Id,string Name,bool Default,bool On,Entry[] Entries)
+{
+    public string Label=>Default?"Par défaut":Name;
+    public Entry? Find(Guid key)=>key==Guid.Empty?null:Entries.FirstOrDefault(e=>e.Key==key);
+}
+internal enum Op { Create,Rename,Switch,Add,Remove,Toggle }
+internal record Edit(Op Kind,Collection? Before,string Name="",Guid Key=default);

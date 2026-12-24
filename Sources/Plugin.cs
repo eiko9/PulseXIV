@@ -23,11 +23,12 @@ public sealed class Plugin : IDalamudPlugin
     readonly Settings cfg;
     bool open, updates, byPeak, paused, tracked, onlyGroup;
     long next;
-    string query="", group="", name="", warning="", status="";
+    string query="", name="", warning="", status="";
     List<Row> rows=new();
-    Task? work;
-    string[] pending=[];
-    bool desired;
+    Task<Guid>? work;
+    Edit? pending;
+    Collection[] profiles=[];
+    Guid? selected;
     string question="";
     static readonly Vector4 Mint=new(.48f,.83f,.73f,1), Gold=new(.95f,.76f,.47f,1), Rose=new(.95f,.57f,.60f,1);
     Vector4 Accent=>cfg.Violet?new(.78f,.69f,.95f,1):new(.53f,.78f,.94f,1);
@@ -39,13 +40,13 @@ public sealed class Plugin : IDalamudPlugin
         this.pi=pi; this.commands=commands;
         cfg=pi.GetPluginConfig() as Settings ?? new();
         cfg.Fps=Math.Clamp(cfg.Fps,30,240);
-        group=cfg.Groups.Keys.FirstOrDefault()??"";
+
         commands.AddHandler("/pulsexiv",new CommandInfo((_,_)=>Toggle()){HelpMessage="Ouvrir Pulse XIV"});
         pi.UiBuilder.Draw+=Draw;
         pi.UiBuilder.OpenMainUi+=Toggle;
         pi.UiBuilder.OpenConfigUi+=Toggle;
     }
-    void Toggle(){open=!open;next=0;pending=[];}
+    void Toggle(){open=!open;next=0;pending=null;}
     public void Dispose()
     {
         commands.RemoveHandler("/pulsexiv");
@@ -59,8 +60,10 @@ public sealed class Plugin : IDalamudPlugin
         if(work is {IsCompleted:true})
         {
             status=work.IsFaulted?"Échec, vérifie /xlplugins : "+work.Exception!.GetBaseException().Message:"Demande traitée. Vérifie les états dans la liste.";
+            if(work.IsCompletedSuccessfully){selected=work.Result;name="";status="Collection enregistrée dans Dalamud.";}
             work=null;next=0;
         }
+        if(work!=null)return;
         if(Environment.TickCount64<next || (paused && next!=0))return;
         next=Environment.TickCount64+1000;
         warning="";
@@ -69,8 +72,17 @@ public sealed class Plugin : IDalamudPlugin
             tracked=Metrics.Enabled(updates);
             rows=updates ? (tracked?Metrics.Updates():new()) : Metrics.Plugins(pi,tracked,out warning);
             Sort();
+            if(!updates)
+            {
+                try
+                {
+                    profiles=Metrics.Collections();
+                    if(Current==null){selected=profiles.FirstOrDefault()?.Id;pending=null;}
+                }
+                catch(Exception e){profiles=[];pending=null;warning="Collections inaccessibles : "+e.GetBaseException().Message;}
+            }
         }
-        catch(Exception e){rows.Clear();warning="Lecture impossible : "+e.GetBaseException().Message;}
+        catch(Exception e){rows.Clear();profiles=[];pending=null;warning="Lecture impossible : "+e.GetBaseException().Message;}
     }
     void Sort()=>rows=rows.OrderByDescending(r=>r.Active).ThenByDescending(r=>byPeak?r.Peak:r.Mean).ThenBy(r=>r.Name).ToList();
     void Draw()
@@ -81,16 +93,16 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.PushStyleColor(ImGuiCol.Header,new Vector4(Accent.X,Accent.Y,Accent.Z,.24f));
         var visible=ImGui.Begin("Pulse XIV###PulseMain",ref open);
         try {if(visible){Refresh();Panel();}}
-        finally {ImGui.End();ImGui.PopStyleColor(2);if(!open)pending=[];}
+        finally {ImGui.End();ImGui.PopStyleColor(2);if(!open)pending=null;}
     }
     void Panel()
     {
         ImGui.TextColored(Accent,updates?"MISES À JOUR  /  méthodes":"AFFICHAGE  /  plugins");
         ImGui.SameLine();
         if(ImGui.Button(updates?"Voir les plugins":"Voir les mises à jour"))
-        {updates=!updates;query="";pending=[];next=0;Refresh();}
+        {updates=!updates;query="";pending=null;next=0;Refresh();}
         ImGui.SameLine();
-        if(ImGui.Button(paused?"Reprendre":"Pause")){paused=!paused;next=0;}
+        if(ImGui.Button(paused?"Reprendre":"Pause")){paused=!paused;pending=null;next=0;}
         ImGui.SameLine();
         if(ImGui.Button(cfg.Violet?"Thème : Brume":"Thème : Nuit")){cfg.Violet=!cfg.Violet;Save();}
         ImGui.SameLine();ImGui.SetNextItemWidth(105);
@@ -123,79 +135,106 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.TextDisabled("Jauge pleine à 10 % du budget. Le pic est le maximum enregistré, pas sa fréquence.");
         if(work!=null)ImGui.TextColored(Accent,"Modification en cours...");
         if(status!=""){ImGui.TextWrapped(status);ImGui.SameLine();if(ImGui.SmallButton("OK"))status="";}
-        if(pending.Length!=0)
+        if(pending!=null)
         {
             ImGui.TextWrapped(question);
-            if(ImGui.Button("Confirmer")){var ids=pending;var target=desired;pending=[];status="";work=Task.Run(()=>Metrics.Apply(pi,ids,target));}
-            ImGui.SameLine();if(ImGui.Button("Annuler"))pending=[];
+            if(ImGui.Button("Confirmer")){var edit=pending;pending=null;status="";work=Metrics.Change(pi,edit);}
+            ImGui.SameLine();if(ImGui.Button("Annuler"))pending=null;
         }
         Table();
     }
+    Collection? Current=>profiles.FirstOrDefault(c=>c.Id==selected);
     void Collections()
     {
-        ImGui.SetNextItemWidth(170);
-        if(ImGui.BeginCombo("##groups",group==""?"Collections":group))
+        ImGui.TextColored(Accent,"Collections Dalamud");
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(250);
+        if(ImGui.BeginCombo("##profiles",Current?.Label??"Choisir une collection"))
         {
-            foreach(var key in cfg.Groups.Keys)
-                if(ImGui.Selectable(key,key==group))group=key;
+            foreach(var c in profiles)
+            {
+                ImGui.PushID(c.Id.ToString());
+                if(ImGui.Selectable($"{c.Label}  ({c.Entries.Length})  {(c.On?"active":"inactive")}",selected==c.Id))
+                { selected=c.Id;pending=null;name=""; }
+                ImGui.PopID();
+            }
             ImGui.EndCombo();
         }
-        ImGui.SameLine();ImGui.SetNextItemWidth(160);ImGui.InputTextWithHint("##name","Nom de collection",ref name,40);
-        ImGui.SameLine();if(ImGui.Button("+ Créer"))
-        {
-            var key=name.Trim();
-            if(key.Length==0 || key.Contains("##") || cfg.Groups.Keys.Any(k=>string.Equals(k,key,StringComparison.OrdinalIgnoreCase)))status="Choisis un nom unique, sans ##.";
-            else{cfg.Groups.Add(key,new());group=key;name="";onlyGroup=false;Save();}
-        }
+        ImGui.SameLine();ImGui.Checkbox("Membres seuls",ref onlyGroup);
         ImGui.SameLine();if(ImGui.Button("/xlplugins"))commands.ProcessCommand("/xlplugins");
-        if(!cfg.Groups.TryGetValue(group,out var set))return;
-        ImGui.Checkbox("Filtrer",ref onlyGroup);ImGui.SameLine();
-        ImGui.TextColored(Accent,$"{set.Count} membres");ImGui.SameLine();
-        if(ImGui.Button("Activer le groupe"))Request(set,true);
-        ImGui.SameLine();if(ImGui.Button("Désactiver le groupe"))Request(set,false);
-        ImGui.SameLine();if(ImGui.Button("Supprimer si vide") && set.Count==0)
-        {cfg.Groups.Remove(group);group=cfg.Groups.Keys.FirstOrDefault()??"";onlyGroup=false;Save();}
+        var c0=Current;
+        if(c0==null)return;
+        ImGui.SetNextItemWidth(180);ImGui.InputTextWithHint("##name","Nom de collection",ref name,64);
+        ImGui.SameLine();
+        if(ImGui.Button("+ Créer"))Ask(new(Op.Create,null,name),$"Créer « {name} » dans Dalamud ?");
+        if(!c0.Default)
+        {
+            ImGui.SameLine();
+            if(ImGui.Button("Renommer"))Ask(new(Op.Rename,c0,name),$"Renommer « {c0.Name} » en « {name} » ?");
+            ImGui.SameLine();
+            if(ImGui.Button(c0.On?"Désactiver la collection":"Activer la collection"))
+                Ask(new(Op.Switch,c0),$"{(c0.On?"Désactiver":"Activer")} « {c0.Name} » ? Les plugins partagés peuvent rester chargés.");
+        }
+        ImGui.SameLine();
+        ImGui.TextColored(c0.On?Mint:Gold,$"{(c0.On?"Active":"Inactive")}  ·  {c0.Entries.Length} membres");
+        if(c0.Default)ImGui.TextDisabled("Choisis une collection personnalisée pour ajouter ou retirer des membres.");
+        else ImGui.TextDisabled("Membre = appartient à la liste. La dernière colonne règle ce plugin dans cette collection.");
+        var missing=c0.Entries.Where(e=>e.Key==Guid.Empty||!rows.Any(r=>r.Key==e.Key)).Select(e=>e.Name).ToArray();
+        if(missing.Length!=0)ImGui.TextWrapped("Indisponibles (conservés) : "+string.Join(", ",missing));
     }
-    void Request(IEnumerable<string> ids,bool target)
+    void Ask(Edit action,string prompt)
     {
-        if(work!=null || paused){status="Reprends le suivi et attends la fin des opérations.";return;}
-        var items=rows.Where(r=>ids.Contains(r.Id) && r.Active!=target).ToArray();
-        pending=items.Where(r=>r.Allowed).Select(r=>r.Id).Distinct().ToArray();
-        desired=target;
-        status=pending.Length==0?"Aucun changement disponible. Les plugins protégés se gèrent dans /xlplugins.":"";
-        question=(target?"Activer ":"Désactiver ")+string.Join(", ",items.Where(r=>r.Allowed).Select(r=>r.Name))+" ? Profil par défaut enregistré, profils Dalamud réappliqués.";
-        if(items.Any(r=>!r.Allowed))question+=" Les lignes protégées seront ignorées.";
+        if(work!=null||paused){status="Reprends le suivi et attends la fin des opérations.";return;}
+        pending=action;question=prompt;status="";
     }
     void Table()
     {
-        cfg.Groups.TryGetValue(group,out var set);
+        var profile=Current;
         if(!ImGui.BeginTable("##metrics"+updates,updates?4:6,ImGuiTableFlags.RowBg|ImGuiTableFlags.ScrollY|ImGuiTableFlags.Resizable,new Vector2(-1,-1)))return;
         try
         {
             ImGui.TableSetupScrollFreeze(0,1);
-            if(!updates)ImGui.TableSetupColumn("Groupe",ImGuiTableColumnFlags.WidthFixed,64);
+            if(!updates)ImGui.TableSetupColumn("Membre",ImGuiTableColumnFlags.WidthFixed,64);
             ImGui.TableSetupColumn(updates?"Méthode":"Plugin",ImGuiTableColumnFlags.WidthStretch,1.35f);
             ImGui.TableSetupColumn("Moy. ms",ImGuiTableColumnFlags.WidthFixed,84);
             ImGui.TableSetupColumn("Moy. / image",ImGuiTableColumnFlags.WidthStretch,1);
             ImGui.TableSetupColumn("Pic ms",ImGuiTableColumnFlags.WidthFixed,84);
-            if(!updates)ImGui.TableSetupColumn("Action",ImGuiTableColumnFlags.WidthFixed,110);
+            if(!updates)ImGui.TableSetupColumn("Dans la liste",ImGuiTableColumnFlags.WidthFixed,124);
             ImGui.TableHeadersRow();
             foreach(var r in rows)
             {
-                if(!r.Name.Contains(query,StringComparison.OrdinalIgnoreCase) || (!updates && onlyGroup && set?.Contains(r.Id)!=true))continue;
+                if(!r.Name.Contains(query,StringComparison.OrdinalIgnoreCase) || (!updates && onlyGroup && profile?.Find(r.Key)==null))continue;
                 ImGui.TableNextRow();
-                ImGui.PushID(r.Id);
+                ImGui.PushID(r.Key==Guid.Empty?r.Id:r.Key.ToString());
+                var entry=profile?.Find(r.Key);
                 if(!updates)
                 {
                     ImGui.TableNextColumn();
-                    if(set!=null && r.Id!="PulseXIV")
+                    if(profile!=null && !profile.Default && r.Allowed)
                     {
-                        bool member=set.Contains(r.Id);
-                        if(ImGui.Checkbox("##member",ref member)){if(member)set.Add(r.Id);else set.Remove(r.Id);Save();}
+                        bool member=entry!=null;
+                        if(ImGui.Checkbox("##member",ref member))
+                        {
+                            var prompt=member
+                            ? $"Ajouter {r.Name} à « {profile.Label} » avec le réglage actif ? Il quittera le profil par défaut s’il y figure. Une collection inactive peut le décharger."
+                            : $"Retirer {r.Name} de « {profile.Label} » ? Si cette liste est la dernière, Dalamud le remettra dans le profil par défaut.";
+                            Ask(new(member?Op.Add:Op.Remove,profile,r.Id,r.Key),prompt);
+                        }
                     }
+                    else ImGui.TextDisabled(entry==null?"—":"Oui");
                 }
                 ImGui.TableNextColumn();ImGui.TextUnformatted(r.Name);
-                if(ImGui.IsItemHovered())ImGui.SetTooltip(r.Name);
+                if(!updates)ImGui.TextDisabled(r.Active?"Chargé":"Non chargé");
+                if(ImGui.IsItemHovered())
+                {
+                    ImGui.BeginTooltip();
+                    ImGui.TextUnformatted(r.Name);
+                    if(!updates)
+                        foreach(var list in profiles)
+                            if(list.Find(r.Key) is Entry setting)
+                                ImGui.TextUnformatted($"{list.Label} · {(list.On?"active":"inactive")} · plugin {(setting.On?"activé":"désactivé")}");
+                    ImGui.EndTooltip();
+                }
                 ImGui.TableNextColumn();ImGui.TextUnformatted(r.Active?Ms(r.Mean):"Inactif");
                 ImGui.TableNextColumn();
                 if(r.Mean>=0)
@@ -209,8 +248,14 @@ public sealed class Plugin : IDalamudPlugin
                 if(!updates)
                 {
                     ImGui.TableNextColumn();
-                    if(!r.Allowed)ImGui.TextDisabled("Protégé");
-                    else if(ImGui.SmallButton(r.Active?"Désactiver":"Activer"))Request(new[]{r.Id},!r.Active);
+                    if(profile==null||entry==null)ImGui.TextDisabled("—");
+                    else if(!r.Allowed)ImGui.TextDisabled(entry.On?"Actif (protégé)":"Inactif");
+                    else
+                    {
+                        bool on=entry.On;
+                        if(ImGui.Checkbox(on?"Actif##state":"Inactif##state",ref on))
+                            Ask(new(Op.Toggle,profile,r.Id,r.Key),$"{(entry.On?"Désactiver":"Activer")} {r.Name} dans « {profile.Label} » uniquement ? Les autres collections conservent leurs réglages.");
+                    }
                 }
                 ImGui.PopID();
             }

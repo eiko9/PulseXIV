@@ -28,21 +28,16 @@ Les mises à jour sont classées par méthode. Les deux vues ne couvrent pas
 les hooks, le GPU ni l’ensemble des traitements en arrière-plan.
 
 
-## Gestion
+## Collections Dalamud • 0.2.0
 
-Saisis un nom et clique sur Créer. Coche les membres dans Groupe.
-Filtrer affiche seulement les membres. Les boutons de groupe concernent
-toute la collection, même avec une recherche. Lis la liste avant confirmation.
-Pour retirer une collection, décoche ses membres puis clique sur Supprimer si vide.
-Les groupes sont propres à Pulse et enregistrés dans sa configuration.
-Les actions confirmées modifient durablement le profil par défaut et demandent
-à Dalamud de réappliquer ses profils. Cette opération peut aussi réconcilier
-d’autres changements en attente. Évite les modifications simultanées dans
-/xlplugins. En cas d’erreur un groupe peut être appliqué partiellement.
-Vérifie alors les états dans /xlplugins. Les plugins de développement,
-hors profil par défaut ou incompatibles restent gérés depuis /xlplugins.
-Aucune activation n’est effectuée à l’ouverture de Pulse.
+Dans `/pulsexiv`, sélectionne la collection à modifier. Coche **Membres seuls** pour lire son contenu. Décoche ce filtre pour ajouter des plugins. Survole l’état de chargement pour retrouver les autres collections du plugin.
 
+- **Membre** ajoute ou retire un plugin. Un ajout active le réglage du membre et le retire du profil par défaut. Si la collection est inactive, le plugin peut alors se décharger. Après le dernier retrait, Dalamud le réintègre au profil par défaut.
+- **Dans la liste** active ou désactive le plugin dans cette seule collection. Les autres listes sont préservées. **Chargé** indique l’état réel dans le jeu.
+- **Activer la collection** et **Désactiver la collection** conservent les réglages de chaque membre. Les conditions de personnage et de démarrage de Dalamud restent applicables.
+- Saisis un nom puis choisis **Créer** ou **Renommer**. La création utilise les valeurs par défaut de Dalamud. La suppression de listes et les politiques de démarrage restent accessibles dans `/xlplugins`.
+
+Les modifications confirmées sont enregistrées par Dalamud et peuvent recharger ou décharger des plugins. La vue se rafraîchit chaque seconde hors pause. Vérifie les états dans `/xlplugins` en cas d’erreur. Les plugins absents, incompatibles, de développement et Pulse lui-même restent protégés. Le profil par défaut autorise uniquement les réglages individuels de ses membres. Les anciens groupes locaux 0.1.0 restent dans la configuration, sans import automatique.
 
 ## Maintenance
 
