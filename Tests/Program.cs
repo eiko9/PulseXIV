@@ -4,7 +4,7 @@ using Dalamud.Plugin.Internal.Profiles;
 var pi=new IDalamudPluginInterface();
 var m=Dalamud.Service<ProfileManager>.Get();
 var data=Metrics.Plugins(pi,Metrics.Enabled(false),out var warning);
-if(warning!="" || data.Count!=3 || data[0].Mean!=0.2647 || data[0].Peak!=37.0063 || data[2].Allowed || !data[0].Allowed)throw new Exception("display "+warning);
+if(warning!="" || data.Count!=3 || Math.Abs(data[0].Mean-0.2647)>0.001 || Math.Abs(data[0].Peak-37.0063)>0.001 || data[2].Allowed || !data[0].Allowed)throw new Exception("display "+warning);
 if(!Metrics.Enabled(true)||Metrics.Updates().Single().Mean!=2)throw new Exception("framework");
 var a=data[0].Key;
 var first=m.AddNewProfile();
@@ -40,15 +40,51 @@ if(Get(m.DefaultProfile.Guid).Find(a)!=null || Get(id).On)throw new Exception("d
 m.IsBusy=true;
 await Reject(new(Op.Switch,Get(id)));
 Console.WriteLine("OK metrics, native read, create, rename, shared plugin, toggle, switch, remove, default, duplicate, stale, busy, protection");
+
+m.IsBusy=false;
+var p1=data[0] with{Prefix="A",Mean=.2,Last=2,Framework=.8,Texture=100*Analysis.MiB};
+var p2=data[1] with{Prefix="B"};
+var framework=new List<Row>{new("A.Worker::Tick","a",true,.8,2,Last:1.55),new("Shared.Worker::Tick","s",true,.9,1,Last:.8)};
+var combined=Analysis.Combine([p1,p2],framework,new(){[p1.Key]=100*Analysis.MiB},out var unmatched);
+if(unmatched!=1||Math.Abs(Analysis.Total(combined[0])-1)>1e-8||combined[1].Framework!=-1)throw new Exception("Aggregation");
+var ambiguous=Analysis.Combine([p1 with{Prefix="Shared"},p2 with{Prefix="Shared"}],framework,null,out var u);
+if(u!=1 || ambiguous[1].Framework!=-1)throw new Exception("Ambiguous ownership");
+if(Analysis.Candidates(combined,[p1 with {Texture=0},p2],0,true).Single().TextureChange!=100*Analysis.MiB)throw new Exception("Texture growth");
+if(Analysis.Candidates(combined,combined,0,true).Length!=0)throw new Exception("False memory candidate");
+if(Analysis.Candidates(combined,combined,25,false).Length!=1)throw new Exception("Frame candidate");
+if(Analysis.Diff(-1,15)!=long.MinValue)throw new Exception("Missing resource");
+var f=new Dalamud.Plugin.Services.IFramework();
+using(var monitor=new PulseXIV.Monitor(pi,f))
+{
+    if(monitor.HitchLimit(60)!=25||monitor.HitchLimit(30)!=50)throw new Exception("Threshold");
+    Metrics.SetEnabled(false,false);Metrics.SetEnabled(true,false);
+    monitor.Start();
+    if(!monitor.Running||!Metrics.Enabled(false)||!Metrics.Enabled(true))throw new Exception("Start failed");
+    monitor.TextureOn();
+    var tracker=Dalamud.Service<Dalamud.Interface.Textures.Internal.TextureManager>.Get();
+    tracker.BlameTracker.Add(new {OwnerPlugins=new List<object>{new {EffectiveWorkingPluginId=p1.Key},new {EffectiveWorkingPluginId=p2.Key},new {EffectiveWorkingPluginId=p1.Key}},RawSpecs=new {EstimatedBytes=64L*Analysis.MiB}});
+    var sizes=Metrics.Textures()!;
+    if(sizes[p1.Key]!=32L*Analysis.MiB||sizes[p2.Key]!=32L*Analysis.MiB)throw new Exception("Shared texture attribution");
+    if(!Metrics.TextureEnabled()||!monitor.OwnTexture)throw new Exception("Texture toggle");
+    f.Raise();monitor.Tick(.016f,60);monitor.Mark();
+    if(monitor.Latest==null||monitor.Before==null||monitor.Latest.Video!=123456789)throw new Exception("Resource sample");
+    monitor.Stop();
+    if(Metrics.Enabled(false)||Metrics.Enabled(true)||Metrics.TextureEnabled())throw new Exception("Restore");
+    Metrics.SetEnabled(true,true);monitor.Start();monitor.Stop();
+    if(!Metrics.Enabled(true))throw new Exception("Existing tracking must remain enabled");
+}
+Console.WriteLine("OK aggregation, ownership, correlation, thresholds, resource snapshot, comparison, tracking restoration");
 namespace Dalamud{
  class Service<T> where T:new(){static T mgr=new();public static T Get()=>mgr;}
 }
-namespace Dalamud.Interface{class UiBuilder{public static bool DoStats=>true;}}
-namespace Dalamud.Game{class Framework{public static bool StatsEnabled=>true;public static Dictionary<string,List<double>> StatsHistory=>new(){{"ex",[1,3]}};}}
+namespace Dalamud.Interface{class UiBuilder{public static bool DoStats{get;set;}=true;}}
+namespace Dalamud.Game{class Framework{public static bool StatsEnabled{get;set;}=true;public static Dictionary<string,List<double>> StatsHistory{get;}=new(){{"ex",[1,3]}};}}
 namespace Dalamud.Plugin{
  class LocalPlugin{
  public Guid EffectiveWorkingPluginId{get;}=Guid.NewGuid();
- public object DalamudInterface=>new {LocalUiBuilder=new {PluginDrawStatistics=new {AverageDrawTime=2647,MaxDrawTime=370063}}};
+ static long Ticks(double ms)=>(long)(ms*System.Diagnostics.Stopwatch.Frequency/1000);
+ public object DalamudInterface=>new {LocalUiBuilder=new {PluginDrawStatistics=new {AverageDrawTime=Ticks(.2647),MaxDrawTime=Ticks(37.0063),LastDrawTime=Ticks(.3)}}};
+ public System.Reflection.Assembly Assembly=>typeof(LocalPlugin).Assembly;
  }
  class IExposedPlugin(string name){
  readonly LocalPlugin plugin=new();
@@ -88,3 +124,15 @@ namespace Dalamud.Plugin.Internal.Profiles{
  return Task.CompletedTask;}
  }
 }
+
+namespace Dalamud.Plugin.Services { class IFramework{
+ public TimeSpan UpdateDelta=>TimeSpan.FromMilliseconds(16.67);
+ public event Action<IFramework>? Update;
+ public void Raise()=>Update?.Invoke(this);
+}}
+namespace Dalamud.Configuration.Internal {class DalamudConfiguration{public bool UseTexturePluginTracking{get;set;}}}
+namespace Dalamud.Interface.Internal {class InterfaceManager{public (long,long)? GetD3dMemoryInfo()=>(123456789,999999999);}}
+namespace Dalamud.Interface.Textures.Internal {class TextureManager{
+ public System.Threading.Lock BlameTrackerLock{get;}=new();
+ public List<object> BlameTracker{get;}=new();
+}}

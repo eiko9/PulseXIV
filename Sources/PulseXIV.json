@@ -1,11 +1,11 @@
 {
- "Author":"Pulse XIV",
- "Name":"Pulse XIV",
- "InternalName":"PulseXIV",
- "AssemblyVersion":"0.2.0.0",
- "Description":"Temps d'affichage, mises à jour et collections Dalamud. Ouvrir avec /pulsexiv.",
- "Punchline":"Surveille tes plugins et gère tes collections.",
- "ApplicableVersion":"any",
- "DalamudApiLevel":15,
- "LoadPriority":0
+  "Author": "Eiko",
+  "Name": "Pulse XIV",
+  "InternalName": "PulseXIV",
+  "AssemblyVersion": "0.3.0.0",
+  "Description": "Monitoring des plugins, FPS, ressources, incidents, profilage .NET et collections Dalamud. /pulsexiv",
+  "Punchline": "Surveille tes plugins et gère tes collections.",
+  "ApplicableVersion": "any",
+  "DalamudApiLevel": 15,
+  "LoadPriority": 0
 }

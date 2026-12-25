@@ -1,39 +1,113 @@
 using System.Reflection;
+using System.Diagnostics;
+using System.Collections;
+using System.Collections.Concurrent;
 using Dalamud.Plugin;
 
 namespace PulseXIV;
 
-internal record Row(string Name, string Id, bool Active, double Mean, double Peak, bool Allowed=false, Guid Key=default);
+internal record Row(string Name, string Id, bool Active, double Mean, double Peak, bool Allowed=false, Guid Key=default, double Last=-1, double Framework=-1, double FrameworkLast=-1, long Texture=-1, string Prefix="");
 
 internal static class Metrics
 {
     const BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
-    static Type Api(string name) => typeof(IDalamudPluginInterface).Assembly.GetType("Dalamud."+name,true)!;
+    static readonly ConcurrentDictionary<string,Type> Types=new();
+    static readonly ConcurrentDictionary<(Type,string),PropertyInfo> Properties=new();
+    static readonly ConcurrentDictionary<(Type,string,int),MethodInfo> Methods=new();
+    static readonly ConcurrentDictionary<Type,FieldInfo> LocalFields=new();
+    static Type Api(string name) => Types.GetOrAdd(name,n=>typeof(IDalamudPluginInterface).Assembly.GetType("Dalamud."+n,true)!);
+    static PropertyInfo Property(Type type,string name)=>Properties.GetOrAdd((type,name),k=>k.Item1.GetProperty(k.Item2,Flags)??throw new MissingMemberException(k.Item1.Name,k.Item2));
+    static object Service(string type)=>Call(Api("Service`1").MakeGenericType(Api(type)),"Get");
+    static double Milliseconds(object? ticks)
+    {
+        double n=Convert.ToDouble(ticks);
+        return n<0?-1:n*1000d/Stopwatch.Frequency;
+    }
     static object? Read(object obj, string name)
     {
         var t = obj as Type ?? obj.GetType();
-        var p = t.GetProperty(name, Flags) ?? throw new MissingMemberException(t.Name,name);
+        var p = Property(t,name);
         return p.GetValue(obj is Type ? null : obj);
     }
     static object Call(object obj, string name, params object[] args)
     {
         var t = obj as Type ?? obj.GetType();
-        var m = t.GetMethods(Flags).Single(x=>x.Name==name && x.GetParameters().Length==args.Length);
+        var m = Methods.GetOrAdd((t,name,args.Length),k=>k.Item1.GetMethods(Flags).Single(x=>x.Name==k.Item2 && x.GetParameters().Length==k.Item3));
         return m.Invoke(obj is Type ? null : obj,args) ?? throw new InvalidOperationException(name);
     }
     static object Local(IExposedPlugin p)
     {
-        var field = p.GetType().GetFields(Flags).Single(f=>f.FieldType.Name=="LocalPlugin");
+        var field = LocalFields.GetOrAdd(p.GetType(),t=>t.GetFields(Flags).Single(f=>f.FieldType.Name=="LocalPlugin"));
         return field.GetValue(p) ?? throw new InvalidOperationException(p.Name);
     }
     static Guid Key(IExposedPlugin p) => (Guid)Read(Local(p),"EffectiveWorkingPluginId")!;
     static object Manager() => Call(Api("Service`1").MakeGenericType(Api("Plugin.Internal.Profiles.ProfileManager")),"Get");
     static bool Safe(IExposedPlugin p) => p.InternalName!="PulseXIV" && !p.IsDev && !p.IsBanned && !p.IsOutdated && !p.IsDecommissioned && !p.IsOrphaned;
     public static bool Enabled(bool updates) => (bool)(updates ? Read(Api("Game.Framework"),"StatsEnabled") : Read(Api("Interface.UiBuilder"),"DoStats"))!;
+    public static void ResetFramework()=>
+        ((Dictionary<string,List<double>>)Read(Api("Game.Framework"),"StatsHistory")!).Clear();
+    public static void ResetDraw(IDalamudPluginInterface pi)
+    {
+        foreach(var p in pi.InstalledPlugins)
+        {
+            if(!p.IsLoaded)continue;
+            var draw=Read(Read(Local(p),"DalamudInterface")!,"LocalUiBuilder")!;
+            var stats=Read(draw,"PluginDrawStatistics")!;
+            var m=Methods.GetOrAdd((stats.GetType(),"Reset",0),k=>k.Item1.GetMethod(k.Item2,Flags)??throw new MissingMethodException(k.Item2));
+            m.Invoke(stats,null);
+        }
+    }
+    public static void SetEnabled(bool updates,bool value)
+    {
+        var t=Api(updates?"Game.Framework":"Interface.UiBuilder");
+        Property(t,updates?"StatsEnabled":"DoStats").SetValue(null,value);
+    }
+    public static long VideoBytes()
+    {
+        // Nullable ValueTuple is boxed as its underlying value when present.
+        var svc=Service("Interface.Internal.InterfaceManager");
+        var m=Methods.GetOrAdd((svc.GetType(),"GetD3dMemoryInfo",0),k=>k.Item1.GetMethod(k.Item2,Flags)??throw new MissingMethodException(k.Item2));
+        return m.Invoke(svc,null) is ValueTuple<long,long> pair?pair.Item1:-1;
+    }
+    public static bool TextureEnabled()=>(bool)Read(Service("Configuration.Internal.DalamudConfiguration"),"UseTexturePluginTracking")!;
+    public static void SetTextureEnabled(bool enabled)
+    {
+        var cfg=Service("Configuration.Internal.DalamudConfiguration");
+        Property(cfg.GetType(),"UseTexturePluginTracking").SetValue(cfg,enabled);
+        // Temporary runtime switch. Pulse restores this when monitoring stops.
+    }
+    public static Dictionary<Guid,long>? Textures()
+    {
+        if(!TextureEnabled())return null;
+        var mgr=Service("Interface.Textures.Internal.TextureManager");
+        var output=new Dictionary<Guid,long>();
+        var mutex=(System.Threading.Lock)Read(mgr,"BlameTrackerLock")!;
+        using(mutex.EnterScope())
+        {
+            foreach(var tex in (IEnumerable)Read(mgr,"BlameTracker")!)
+            {
+                try
+                {
+                    if(tex==null)continue;
+                    var owners=Read(tex,"OwnerPlugins")!;
+                    Guid[] ids;
+                    lock(owners)
+                        ids=((IEnumerable)owners).Cast<object>().Select(o=>(Guid)Read(o,"EffectiveWorkingPluginId")!)
+                            .Where(x=>x!=Guid.Empty).Distinct().ToArray();
+                    if(ids.Length==0)continue;
+                    long size=Convert.ToInt64(Read(Read(tex,"RawSpecs")!,"EstimatedBytes"));
+                    if(size<=0)continue;
+                    foreach(var id in ids)output[id]=output.GetValueOrDefault(id)+size/ids.Length;
+                }
+                catch { /* An unsupported texture format is omitted. */ }
+            }
+        }
+        return output;
+    }
     public static List<Row> Updates()
     {
         var stats = (Dictionary<string,List<double>>)Read(Api("Game.Framework"),"StatsHistory")!;
-        return stats.Where(x=>x.Value.Count>0).Select(x=>new Row(x.Key,x.Key,true,x.Value.Average(),x.Value.Max())).ToList();
+        return stats.Where(x=>x.Value.Count>0).Select(x=>new Row(x.Key,x.Key,true,x.Value.Average(),x.Value.Max(),Last:x.Value.Last())).ToList();
     }
     public static List<Row> Plugins(IDalamudPluginInterface pi,bool track,out string warning)
     {
@@ -41,7 +115,7 @@ internal static class Metrics
         var result=new List<Row>();
         foreach(var p in pi.InstalledPlugins)
         {
-            double mean=-1, peak=-1;
+            double mean=-1, peak=-1,last=-1; string prefix="";
             bool allowed=false;
             try
             {
@@ -49,14 +123,18 @@ internal static class Metrics
                 {
                     var ui=Read(Read(Local(p),"DalamudInterface")!,"LocalUiBuilder")!;
                     var stats=Read(ui,"PluginDrawStatistics")!;
-                    mean=Convert.ToDouble(Read(stats,"AverageDrawTime"))/10000;
-                    peak=Convert.ToDouble(Read(stats,"MaxDrawTime"))/10000;
+                    mean=Milliseconds(Read(stats,"AverageDrawTime"));
+                    peak=Milliseconds(Read(stats,"MaxDrawTime"));
+                    last=Milliseconds(Read(stats,"LastDrawTime"));
                 }
             } catch { warning="Certaines mesures sont indisponibles."; }
             Guid key=default;
-            try { key=Key(p); allowed=key!=Guid.Empty && Safe(p); }
+            try { key=Key(p); allowed=key!=Guid.Empty && Safe(p);
+                if(p.IsLoaded)
+                    prefix=(Read(Local(p),"Assembly") as Assembly)?.GetName().Name??p.InternalName;
+            }
             catch { warning="Identifiant indisponible pour certains plugins."; }
-            result.Add(new(p.Name,p.InternalName,p.IsLoaded,mean,peak,allowed,key));
+            result.Add(new(p.Name,p.InternalName,p.IsLoaded,mean,peak,allowed,key,last,Prefix:prefix));
         }
         return result;
     }
